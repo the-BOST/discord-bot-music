@@ -1,0 +1,30 @@
+{
+  "name": "discord-bot-music",
+  "version": "1.0.0",
+  "description": "Système musical complet pour Discord.js — yt-dlp + cache local + Lavalink (Kazagumo/Shoukaku)",
+  "main": "setup.js",
+  "type": "commonjs",
+  "dependencies": {
+    "@discordjs/voice": "^0.18.0",
+    "better-sqlite3": "^11.0.0",
+    "discord.js": "^14.0.0",
+    "kazagumo": "^3.3.0",
+    "shoukaku": "^4.1.0"
+  },
+  "peerDependencies": {
+    "discord.js": "^14.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "discord",
+    "music",
+    "bot",
+    "lavalink",
+    "kazagumo",
+    "yt-dlp",
+    "playlist"
+  ],
+  "license": "MIT"
+}
