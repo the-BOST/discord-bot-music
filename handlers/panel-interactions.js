@@ -9,8 +9,7 @@ module.exports = function registerPanelInteractions(client) {
         if (interaction.isCommand()) return;
 
         const { guild, member } = interaction;
-        const kazagumo = client.kazagumo;
-        const player = kazagumo.players.get(guild.id);
+        const player = client.player.players.get(guild.id);
         const db = client.db;
 
         const noVoiceNeeded = ['panel_grab', 'panel_queue', 'panel_refresh'];
@@ -48,66 +47,58 @@ module.exports = function registerPanelInteractions(client) {
                         break;
 
                     case 'panel_last': {
-                        const history = player.data.get('history') || [];
-                        if (history.length === 0) return interaction.reply({ content: '❌ Aucune musique précédente.', ephemeral: true });
-                        const lastTrack = history.pop();
-                        player.data.set('history', history);
-                        const result = await kazagumo.search(lastTrack.uri || lastTrack.title, { requester: interaction.user });
-                        if (result?.tracks?.length) {
-                            player.queue.unshift(result.tracks[0]);
-                            if (player.playing) player.skip();
-                            else player.play();
-                            await interaction.reply({ content: `⏮️ Reprise : **${result.tracks[0].title}**`, ephemeral: true });
-                        } else {
-                            await interaction.reply({ content: '❌ Impossible de retrouver la musique précédente.', ephemeral: true });
-                        }
+                        const previous = player.queue.previous;
+                        if (previous.length === 0) return interaction.reply({ content: '❌ Aucune musique précédente.', ephemeral: true });
+                        const lastTrack = previous.shift();
+                        player.play(lastTrack);
+                        await interaction.reply({ content: `⏮️ Reprise : **${lastTrack.title}**`, ephemeral: true });
                         break;
                     }
 
                     case 'panel_shuffle':
                         if (player.queue.size < 2) return interaction.reply({ content: '❌ Pas assez de musiques.', ephemeral: true });
                         player.queue.shuffle();
-                        await interaction.reply({ content: '\u{1F500} File mélangée.', ephemeral: true });
+                        await interaction.reply({ content: '🔀 File mélangée.', ephemeral: true });
                         break;
 
                     case 'panel_loop_track':
                         player.setLoop(player.loop === 'track' ? 'none' : 'track');
-                        await interaction.reply({ content: player.loop === 'track' ? '\u{1F502} Boucle : **Musique**' : '❌ Boucle désactivée.', ephemeral: true });
+                        await interaction.reply({ content: player.loop === 'track' ? '🔂 Boucle : **Musique**' : '❌ Boucle désactivée.', ephemeral: true });
                         break;
 
                     case 'panel_loop_queue':
                         player.setLoop(player.loop === 'queue' ? 'none' : 'queue');
-                        await interaction.reply({ content: player.loop === 'queue' ? '\u{1F501} Boucle : **File**' : '❌ Boucle désactivée.', ephemeral: true });
+                        await interaction.reply({ content: player.loop === 'queue' ? '🔁 Boucle : **File**' : '❌ Boucle désactivée.', ephemeral: true });
                         break;
 
                     case 'panel_clear':
                         if (player.queue.size === 0) return interaction.reply({ content: '❌ Déjà vide.', ephemeral: true });
                         player.queue.clear();
-                        await interaction.reply({ content: '\u{1F5D1}️ File vidée.', ephemeral: true });
+                        await interaction.reply({ content: '🗑️ File vidée.', ephemeral: true });
                         break;
 
                     case 'panel_vol_down': {
                         const vol = Math.max(0, player.volume - 10);
                         player.setVolume(vol);
-                        await interaction.reply({ content: `\u{1F509} Volume : ${vol}%`, ephemeral: true });
+                        await interaction.reply({ content: `🔉 Volume : ${vol}%`, ephemeral: true });
                         break;
                     }
 
                     case 'panel_vol_up': {
                         const vol = Math.min(150, player.volume + 10);
                         player.setVolume(vol);
-                        await interaction.reply({ content: `\u{1F50A} Volume : ${vol}%`, ephemeral: true });
+                        await interaction.reply({ content: `🔊 Volume : ${vol}%`, ephemeral: true });
                         break;
                     }
 
                     case 'panel_vol_mute':
                         if (player.volume === 0) {
                             player.setVolume(80);
-                            await interaction.reply({ content: '\u{1F50A} Volume rétabli à 80%.', ephemeral: true });
+                            await interaction.reply({ content: '🔊 Volume rétabli à 80%.', ephemeral: true });
                         } else {
                             player.data.set('prevVolume', player.volume);
                             player.setVolume(0);
-                            await interaction.reply({ content: '\u{1F507} Muet.', ephemeral: true });
+                            await interaction.reply({ content: '🔇 Muet.', ephemeral: true });
                         }
                         break;
 
@@ -123,7 +114,7 @@ module.exports = function registerPanelInteractions(client) {
                         } else {
                             desc += '\n*Aucune musique en attente.*';
                         }
-                        const embed = new EmbedBuilder().setColor('#0099ff').setTitle('\u{1F4CB} File d\'attente').setDescription(desc.substring(0, 4000));
+                        const embed = new EmbedBuilder().setColor('#0099ff').setTitle('📋 File d\'attente').setDescription(desc.substring(0, 4000));
                         await interaction.reply({ embeds: [embed], ephemeral: true });
                         break;
                     }
@@ -132,7 +123,7 @@ module.exports = function registerPanelInteractions(client) {
                         const t = player?.queue?.current;
                         if (!t) return interaction.reply({ content: '❌ Rien ne joue.', ephemeral: true });
                         await interaction.reply({
-                            content: `\u{1F4BE} **${t.title}**\n\u{1F3A4} ${t.author || 'Inconnu'}\n\u{1F517} ${t.sourceUrl || t.uri || 'N/A'}`,
+                            content: `💾 **${t.title}**\n🎤 ${t.author || 'Inconnu'}\n🔗 ${t.sourceUrl || t.uri || 'N/A'}`,
                             ephemeral: true,
                         });
                         break;
@@ -153,8 +144,8 @@ module.exports = function registerPanelInteractions(client) {
                             .setCustomId('select_playlist_to_play')
                             .setPlaceholder('Choisir une source...')
                             .addOptions([
-                                { label: 'Lien URL', value: 'url_mode', emoji: '\u{1F517}', description: 'Lien direct YouTube / Deezer / Spotify' },
-                                ...myPlaylists.map(p => ({ label: p.name, value: p.id, emoji: '\u{1F4BF}' })),
+                                { label: 'Lien URL', value: 'url_mode', emoji: '🔗', description: 'Lien direct YouTube / Deezer / Spotify' },
+                                ...myPlaylists.map(p => ({ label: p.name, value: p.id, emoji: '💿' })),
                             ]);
                         await interaction.reply({ content: 'Menu de lecture :', components: [new ActionRowBuilder().addComponents(menu)], ephemeral: true });
                         break;
@@ -167,18 +158,18 @@ module.exports = function registerPanelInteractions(client) {
                         const menuS = new StringSelectMenuBuilder()
                             .setCustomId('select_save_song')
                             .setPlaceholder('Sauvegarder...')
-                            .addOptions(myPls.map(p => ({ label: p.name, value: p.id, emoji: '\u{1F4BE}' })));
+                            .addOptions(myPls.map(p => ({ label: p.name, value: p.id, emoji: '💾' })));
                         await interaction.reply({ content: `Sauvegarder **${player.queue.current.title}** ?`, components: [new ActionRowBuilder().addComponents(menuS)], ephemeral: true });
                         break;
                     }
 
                     case 'panel_disconnect':
                         player.destroy();
-                        await interaction.reply({ content: '\u{1F6AA} Déconnecté.', ephemeral: true });
+                        await interaction.reply({ content: '🚪 Déconnecté.', ephemeral: true });
                         break;
 
                     case 'panel_refresh':
-                        await interaction.reply({ content: '\u{1F504} Rafraîchi.', ephemeral: true });
+                        await interaction.reply({ content: '🔄 Rafraîchi.', ephemeral: true });
                         break;
                 }
             }
@@ -201,7 +192,7 @@ module.exports = function registerPanelInteractions(client) {
                         })));
 
                     await interaction.editReply({
-                        content: `\u{1F50E} **${results.length} résultats pour :** \`${query}\``,
+                        content: `🔎 **${results.length} résultats pour :** \`${query}\``,
                         components: [new ActionRowBuilder().addComponents(selectMenu)],
                     });
                 }
@@ -220,7 +211,7 @@ module.exports = function registerPanelInteractions(client) {
 
                     const p = await music.getOrCreatePlayer(client, { guildId: guild.id, textId: interaction.channelId, voiceId: member.voice.channelId });
                     await music.ensureDownloaded(info);
-                    await music.enqueueTrack(client, p, info, interaction.user);
+                    music.enqueueTrack(client, p, info, interaction.user);
                     music.cleanCache();
 
                     await interaction.editReply(`✅ **${info.title}** ajoutée à la file !`);
@@ -242,18 +233,18 @@ module.exports = function registerPanelInteractions(client) {
 
                     const p = await music.getOrCreatePlayer(client, { guildId: guild.id, textId: interaction.channelId, voiceId: member.voice.channelId });
                     await music.ensureDownloaded(info);
-                    await music.enqueueTrack(client, p, info, interaction.user);
+                    music.enqueueTrack(client, p, info, interaction.user);
                     music.cleanCache();
 
                     await interaction.editReply({ content: `✅ **${info.title}** ajoutée à la file !`, components: [] });
                 }
 
                 if (interaction.customId === 'select_save_song') {
-                    const currentPlayer = kazagumo.players.get(guild.id);
+                    const currentPlayer = client.player.players.get(guild.id);
                     const current = currentPlayer?.queue?.current;
                     if (!current) return interaction.update({ content: '❌ Rien ne joue.', components: [] });
 
-                    const key = decodeURIComponent((current.uri || '').split('/').pop() || '').replace(/\.opus$/, '') || null;
+                    const key = current.filePath ? require('path').basename(current.filePath, '.opus') : null;
                     const trackInfo = {
                         url: current.sourceUrl || current.uri,
                         key,
@@ -300,7 +291,7 @@ module.exports = function registerPanelInteractions(client) {
                                 const info = await playlists.resolveRow(db, row);
                                 if (!info) continue;
                                 await music.ensureDownloaded(info);
-                                await music.enqueueTrack(client, p, info, interaction.user);
+                                music.enqueueTrack(client, p, info, interaction.user);
                                 ok++;
                             } catch (e) {
                                 if (!(e instanceof music.TrackSkipError)) console.error('[Panel PL]', e.message?.substring(0, 200));

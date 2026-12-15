@@ -13,7 +13,7 @@ module.exports = {
         await interaction.deferReply();
 
         try {
-            const player = interaction.client.kazagumo.players.get(interaction.guildId);
+            const player = interaction.client.player.players.get(interaction.guildId);
             if (!player || !player.queue.current) {
                 return interaction.editReply('❌ Aucune musique en cours de lecture.');
             }

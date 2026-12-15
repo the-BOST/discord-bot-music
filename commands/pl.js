@@ -2,7 +2,7 @@ const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js'
 const music = require('../lib/music');
 const playlists = require('../lib/playlists');
 
-const { MAX_TRACKS, MAX_PLAYLISTS, findPlaylist, findPlaylistByName, createPlaylist, countPlaylists, getTracks, trackExists, insertTrack, shuffle, busyGuilds, busyPlaylists } = playlists;
+const { MAX_TRACKS, MAX_PLAYLISTS, findPlaylist, findAccessiblePlaylist, findPlaylistByName, createPlaylist, countPlaylists, getTracks, trackExists, insertTrack, shuffle, busyGuilds, busyPlaylists } = playlists;
 const PAGE_SIZE = 15;
 
 const playlistOption = (option) => option
@@ -18,15 +18,17 @@ module.exports = {
         .addSubcommand(sub => sub
             .setName('create')
             .setDescription('Crée une nouvelle playlist vide')
-            .addStringOption(o => o.setName('nom').setDescription('Nom de la playlist').setRequired(true).setMaxLength(50)))
+            .addStringOption(o => o.setName('nom').setDescription('Nom de la playlist').setRequired(true).setMaxLength(50))
+            .addBooleanOption(o => o.setName('publique').setDescription('Rendre la playlist publique (visible et jouable par tous)').setRequired(false)))
         .addSubcommand(sub => sub
             .setName('import')
             .setDescription('Convertit une playlist YouTube, SoundCloud, Deezer ou Spotify en playlist du bot')
             .addStringOption(o => o.setName('url').setDescription('Lien de la playlist ou de l\'album (YouTube, SoundCloud, Deezer, Spotify)').setRequired(true))
-            .addStringOption(o => o.setName('nom').setDescription('Nom de la playlist du bot (défaut : titre d\'origine). Si elle existe, les titres sont ajoutés.').setMaxLength(50)))
+            .addStringOption(o => o.setName('nom').setDescription('Nom de la playlist du bot (défaut : titre d\'origine). Si elle existe, les titres sont ajoutés.').setMaxLength(50))
+            .addBooleanOption(o => o.setName('publique').setDescription('Rendre la playlist publique').setRequired(false)))
         .addSubcommand(sub => sub
             .setName('list')
-            .setDescription('Affiche toutes tes playlists'))
+            .setDescription('Affiche toutes tes playlists (+ partagées et publiques)'))
         .addSubcommand(sub => sub
             .setName('show')
             .setDescription('Affiche le contenu d\'une playlist')
@@ -62,18 +64,64 @@ module.exports = {
         .addSubcommand(sub => sub
             .setName('delete')
             .setDescription('Supprime une playlist et tout son contenu')
+            .addStringOption(playlistOption))
+        .addSubcommand(sub => sub
+            .setName('share')
+            .setDescription('Invite un utilisateur à accéder à ta playlist')
+            .addStringOption(playlistOption)
+            .addUserOption(o => o.setName('user').setDescription('Utilisateur à inviter').setRequired(true))
+            .addStringOption(o => o.setName('permission').setDescription('Niveau d\'accès').setRequired(true)
+                .addChoices(
+                    { name: '\u{1F441}\u{FE0F} Voir', value: 'view' },
+                    { name: '\u{25B6}\u{FE0F} Jouer', value: 'play' },
+                    { name: '\u{270F}\u{FE0F} Modifier', value: 'edit' },
+                )))
+        .addSubcommand(sub => sub
+            .setName('unshare')
+            .setDescription('Retire l\'accès d\'un utilisateur à ta playlist')
+            .addStringOption(playlistOption)
+            .addUserOption(o => o.setName('user').setDescription('Utilisateur à retirer').setRequired(true)))
+        .addSubcommand(sub => sub
+            .setName('public')
+            .setDescription('Rend une playlist publique ou privée (bascule)')
             .addStringOption(playlistOption)),
 
     async autocomplete(interaction) {
         const focused = interaction.options.getFocused(true);
         if (focused.name !== 'playlist') return interaction.respond([]);
 
-        const rows = interaction.client.db.prepare(`
-            SELECT p.id, p.name, COUNT(t.id) AS count
-            FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
-            WHERE p.ownerId = ? AND instr(lower(p.name), lower(?)) > 0
-            GROUP BY p.id ORDER BY p.name LIMIT 25
-        `).all(interaction.user.id, focused.value || '');
+        const sub = interaction.options.getSubcommand();
+        const userId = interaction.user.id;
+        const db = interaction.client.db;
+        const search = focused.value || '';
+
+        let rows;
+        if (['delete', 'share', 'unshare', 'public'].includes(sub)) {
+            rows = db.prepare(`
+                SELECT p.id, p.name, COUNT(t.id) AS count
+                FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
+                WHERE p.ownerId = ? AND instr(lower(p.name), lower(?)) > 0
+                GROUP BY p.id ORDER BY p.name LIMIT 25
+            `).all(userId, search);
+        } else if (['add', 'save', 'remove', 'rename'].includes(sub)) {
+            rows = db.prepare(`
+                SELECT p.id, p.name, COUNT(t.id) AS count
+                FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
+                WHERE (p.ownerId = ? OR p.id IN (SELECT playlist_id FROM playlist_shares WHERE userId = ? AND level = 'edit'))
+                AND instr(lower(p.name), lower(?)) > 0
+                GROUP BY p.id ORDER BY p.name LIMIT 25
+            `).all(userId, userId, search);
+        } else {
+            rows = db.prepare(`
+                SELECT p.id, p.name, COUNT(t.id) AS count
+                FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
+                WHERE (p.ownerId = ?
+                       OR p.id IN (SELECT playlist_id FROM playlist_shares WHERE userId = ?)
+                       OR p.visibility = 'public')
+                AND instr(lower(p.name), lower(?)) > 0
+                GROUP BY p.id ORDER BY p.name LIMIT 25
+            `).all(userId, userId, search);
+        }
 
         await interaction.respond(rows.map(r => ({
             name: `${r.name} (${r.count} titres)`.substring(0, 100),
@@ -95,6 +143,9 @@ module.exports = {
             download: handleDownload,
             rename: handleRename,
             delete: handleDelete,
+            share: handleShare,
+            unshare: handleUnshare,
+            public: handlePublic,
         };
         return handlers[sub](interaction, interaction.client.db);
     },
@@ -125,12 +176,14 @@ async function handleCreate(interaction, db) {
     if (findPlaylistByName(db, interaction.user.id, name)) {
         return interaction.reply({ content: `❌ Tu as déjà une playlist nommée **${name}**.`, flags: MessageFlags.Ephemeral });
     }
-    if (countPlaylists(db, interaction.user.id) >= MAX_PLAYLISTS) {
-        return interaction.reply({ content: `❌ Limite de ${MAX_PLAYLISTS} playlists atteinte.`, flags: MessageFlags.Ephemeral });
+    const isPublic = interaction.options.getBoolean('publique') ?? false;
+    if (!isPublic && countPlaylists(db, interaction.user.id) >= MAX_PLAYLISTS) {
+        return interaction.reply({ content: `❌ Limite de ${MAX_PLAYLISTS} playlists privées atteinte. Rends-en une publique ou supprime-en une.`, flags: MessageFlags.Ephemeral });
     }
 
-    createPlaylist(db, interaction.user.id, name);
-    await interaction.reply(`✅ Playlist **${name}** créée ! Ajoute des musiques avec \`/pl add\` ou \`/pl save\`.`);
+    createPlaylist(db, interaction.user.id, name, isPublic ? 'public' : 'private');
+    const vis = isPublic ? ' (\u{1F310} publique)' : '';
+    await interaction.reply(`✅ Playlist **${name}**${vis} créée ! Ajoute des musiques avec \`/pl add\` ou \`/pl save\`.`);
 }
 
 async function handleImport(interaction, db) {
@@ -158,11 +211,12 @@ async function handleImport(interaction, db) {
     const name = truncate(customName || data.title, 50);
     let playlist = findPlaylistByName(db, interaction.user.id, name);
     const isNew = !playlist;
+    const isPublic = interaction.options.getBoolean('publique') ?? false;
     if (isNew) {
-        if (countPlaylists(db, interaction.user.id) >= MAX_PLAYLISTS) {
-            return interaction.editReply(`❌ Limite de ${MAX_PLAYLISTS} playlists atteinte.`);
+        if (!isPublic && countPlaylists(db, interaction.user.id) >= MAX_PLAYLISTS) {
+            return interaction.editReply(`❌ Limite de ${MAX_PLAYLISTS} playlists privées atteinte.`);
         }
-        playlist = createPlaylist(db, interaction.user.id, name);
+        playlist = createPlaylist(db, interaction.user.id, name, isPublic ? 'public' : 'private');
     }
 
     const { imported, duplicates, overflow, skipped } = playlists.importEntries(db, playlist.id, data.entries);
@@ -188,27 +242,33 @@ async function handleImport(interaction, db) {
 }
 
 async function handleList(interaction, db) {
-    const rows = playlists.listPlaylists(db, interaction.user.id);
+    const rows = playlists.listPlaylists(db, interaction.user.id, { includeShared: true });
 
     if (rows.length === 0) {
         return interaction.reply({ content: '\u{1F4ED} Tu n\'as aucune playlist. Crée-en une avec `/pl create` ou `/pl import`.', flags: MessageFlags.Ephemeral });
     }
 
+    const ownPrivate = rows.filter(r => r.ownerId === interaction.user.id && r.visibility !== 'public').length;
     const description = rows
-        .map((r, i) => `**${i + 1}.** \u{1F4BF} **${r.name}** — ${r.count} titre(s) • ${music.formatDuration(r.total)}`)
+        .map((r, i) => {
+            let badge = '';
+            if (r.ownerId !== interaction.user.id) badge = ' \u{1F464}';
+            else if (r.visibility === 'public') badge = ' \u{1F310}';
+            return `**${i + 1}.** \u{1F4BF} **${r.name}**${badge} — ${r.count} titre(s) • ${music.formatDuration(r.total)}`;
+        })
         .join('\n');
 
     const embed = new EmbedBuilder()
         .setColor('#9B59B6')
         .setTitle(`\u{1F3B6} Playlists de ${interaction.user.username}`)
         .setDescription(truncate(description, 4000))
-        .setFooter({ text: `${rows.length}/${MAX_PLAYLISTS} playlists • /pl show pour voir le contenu` });
+        .setFooter({ text: `${ownPrivate}/${MAX_PLAYLISTS} privées • \u{1F464} = partagée • \u{1F310} = publique` });
 
     await interaction.reply({ embeds: [embed] });
 }
 
 async function handleShow(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'view');
     if (!playlist) return notFound(interaction);
 
     const tracks = getTracks(db, playlist.id);
@@ -237,7 +297,7 @@ async function handleShow(interaction, db) {
 }
 
 async function handleAdd(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'edit');
     if (!playlist) return notFound(interaction);
 
     if (getTracks(db, playlist.id).length >= MAX_TRACKS) {
@@ -262,10 +322,10 @@ async function handleAdd(interaction, db) {
 }
 
 async function handleSave(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'edit');
     if (!playlist) return notFound(interaction);
 
-    const player = interaction.client.kazagumo?.players.get(interaction.guildId);
+    const player = interaction.client.player?.players.get(interaction.guildId);
     const current = player?.queue?.current;
     if (!current) {
         return interaction.reply({ content: '❌ Aucune musique en cours de lecture.', flags: MessageFlags.Ephemeral });
@@ -274,7 +334,7 @@ async function handleSave(interaction, db) {
         return interaction.reply({ content: '❌ Impossible de retrouver le lien d\'origine de cette musique. Utilise `/pl add` avec son nom.', flags: MessageFlags.Ephemeral });
     }
 
-    const key = decodeURIComponent((current.uri || '').split('/').pop() || '').replace(/\.opus$/, '') || null;
+    const key = current.filePath ? require('path').basename(current.filePath, '.opus') : null;
     const info = {
         url: current.sourceUrl,
         key,
@@ -295,7 +355,7 @@ async function handleSave(interaction, db) {
 }
 
 async function handleRemove(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'edit');
     if (!playlist) return notFound(interaction);
 
     const position = interaction.options.getInteger('position');
@@ -310,15 +370,15 @@ async function handleRemove(interaction, db) {
 }
 
 async function handleRename(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'edit');
     if (!playlist) return notFound(interaction);
 
     const newName = interaction.options.getString('nom').trim();
     if (!newName) return interaction.reply({ content: '❌ Nom invalide.', flags: MessageFlags.Ephemeral });
 
-    const existing = findPlaylistByName(db, interaction.user.id, newName);
+    const existing = findPlaylistByName(db, playlist.ownerId, newName);
     if (existing && existing.id !== playlist.id) {
-        return interaction.reply({ content: `❌ Tu as déjà une playlist nommée **${newName}**.`, flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: `❌ Il existe déjà une playlist nommée **${newName}** pour ce propriétaire.`, flags: MessageFlags.Ephemeral });
     }
 
     playlists.renamePlaylist(db, playlist.id, newName);
@@ -336,6 +396,50 @@ async function handleDelete(interaction, db) {
     playlists.deletePlaylist(db, playlist.id);
 
     await interaction.reply(`\u{1F5D1}️ Playlist **${playlist.name}** supprimée (${count} titre(s)).`);
+}
+
+async function handleShare(interaction, db) {
+    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    if (!playlist) return notFound(interaction);
+
+    const target = interaction.options.getUser('user');
+    if (target.id === interaction.user.id) {
+        return interaction.reply({ content: '❌ Tu ne peux pas te partager ta propre playlist.', flags: MessageFlags.Ephemeral });
+    }
+    if (target.bot) {
+        return interaction.reply({ content: '❌ Tu ne peux pas partager avec un bot.', flags: MessageFlags.Ephemeral });
+    }
+
+    const level = interaction.options.getString('permission');
+    playlists.sharePlaylist(db, playlist.id, target.id, level);
+
+    const labels = { view: '\u{1F441}️ Voir', play: '\u{25B6}️ Jouer', edit: '\u{270F}️ Modifier' };
+    await interaction.reply(`✅ **${playlist.name}** partagée avec ${target} (${labels[level]}).`);
+}
+
+async function handleUnshare(interaction, db) {
+    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    if (!playlist) return notFound(interaction);
+
+    const target = interaction.options.getUser('user');
+    playlists.unsharePlaylist(db, playlist.id, target.id);
+
+    await interaction.reply(`✅ ${target} n'a plus accès à **${playlist.name}**.`);
+}
+
+async function handlePublic(interaction, db) {
+    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    if (!playlist) return notFound(interaction);
+
+    const isPublic = playlist.visibility === 'public';
+    const newVis = isPublic ? 'private' : 'public';
+    playlists.setVisibility(db, playlist.id, newVis);
+
+    if (newVis === 'public') {
+        await interaction.reply(`\u{1F310} **${playlist.name}** est maintenant **publique** (visible et jouable par tous).`);
+    } else {
+        await interaction.reply(`\u{1F512} **${playlist.name}** est maintenant **privée**.`);
+    }
 }
 
 function buildProgressEmbed({ title, playlist, done, total, ok, skipped, finished, aborted, okLabel }) {
@@ -393,7 +497,7 @@ async function processTracks(interaction, db, playlist, rows, { title, okLabel, 
 }
 
 async function handlePlay(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'play');
     if (!playlist) return notFound(interaction);
 
     const voiceChannel = interaction.member?.voice?.channel;
@@ -435,7 +539,7 @@ async function handlePlay(interaction, db) {
             title: '\u{1F500} Lecture aléatoire de la playlist',
             okLabel: '\u{1F3B5} Ajoutées à la file',
             onReady: (info) => music.enqueueTrack(interaction.client, player, info, interaction.user),
-            shouldStop: () => interaction.client.kazagumo.players.get(interaction.guildId) !== player,
+            shouldStop: () => interaction.client.player.players.get(interaction.guildId) !== player,
         });
     }
     finally {
@@ -445,7 +549,7 @@ async function handlePlay(interaction, db) {
 }
 
 async function handleDownload(interaction, db) {
-    const playlist = findPlaylist(db, interaction.user.id, interaction.options.getString('playlist'));
+    const playlist = findAccessiblePlaylist(db, interaction.user.id, interaction.options.getString('playlist'), 'play');
     if (!playlist) return notFound(interaction);
     if (busyPlaylists.has(playlist.id)) {
         return interaction.reply({ content: '⏳ Cette playlist est déjà en cours de chargement.', flags: MessageFlags.Ephemeral });

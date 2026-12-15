@@ -15,7 +15,7 @@ module.exports = {
         await interaction.deferReply();
 
         try {
-            const player = interaction.client.kazagumo.players.get(interaction.guildId);
+            const player = interaction.client.player.players.get(interaction.guildId);
 
             if (!player) {
                 return interaction.editReply('❌ Aucune session musicale active.');

@@ -1,6 +1,6 @@
 # discord-bot-music
 
-Full-featured music system for Discord.js — downloads tracks with yt-dlp, caches them locally, and plays them through Lavalink (Kazagumo/Shoukaku).
+Full-featured music system for Discord.js — downloads tracks with yt-dlp, caches them locally, and plays them directly via `@discordjs/voice`.
 
 > [Version française](README.md)
 
@@ -9,6 +9,9 @@ Full-featured music system for Discord.js — downloads tracks with yt-dlp, cach
 - **YouTube playback** — search by name or URL, automatic download to `.opus`
 - **Local cache** — 10 GB max, auto-cleanup of files older than 2 months
 - **Playlists** — create, import (YouTube/SoundCloud/Deezer/Spotify), save, play
+- **Playlist sharing** — invite users with granular permissions (view / play / edit)
+- **Public playlists** — made visible and playable by everyone
+- **Playlist limit** — 3 private playlists per user (public ones don't count)
 - **Discord panel** — interactive embed with control buttons (play/pause/skip/stop/loop/shuffle/volume/search)
 - **Web panel** — full SPA to manage playlists and control playback from a browser
 - **Deezer & Spotify** — links are automatically resolved to YouTube
@@ -21,7 +24,6 @@ Full-featured music system for Discord.js — downloads tracks with yt-dlp, cach
 |------|---------|
 | Node.js | >= 18 |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | latest |
-| [Lavalink](https://github.com/lavalink-devs/Lavalink) | v4+ |
 | ffmpeg | installed and in PATH |
 
 ## Installation
@@ -44,7 +46,7 @@ my-bot/
 ### 2. Install dependencies
 
 ```bash
-npm install kazagumo shoukaku @discordjs/voice better-sqlite3
+npm install @discordjs/voice @discordjs/opus better-sqlite3
 ```
 
 ### 3. Configure
@@ -52,10 +54,6 @@ npm install kazagumo shoukaku @discordjs/voice better-sqlite3
 Copy `.env.example` to `.env` and fill in the values. Make sure your bot loads environment variables (with `dotenv` or similar) **before** calling `setup()`:
 
 ```env
-LAVALINK_HOST=localhost
-LAVALINK_PORT=2333
-LAVALINK_PASSWORD=youshallnotpass
-MUSIC_PORT=8765
 WEBPANEL_PORT=3080
 OWNER_ID=your_discord_id
 ```
@@ -82,10 +80,6 @@ setup(client, {
     db,
     ownerId: process.env.OWNER_ID,
     // Optional:
-    // lavalinkHost: 'localhost',
-    // lavalinkPort: 2333,
-    // lavalinkPassword: 'youshallnotpass',
-    // musicPort: 8765,
     // webPanel: { port: 3080, voiceChannelId: '123...' },
 });
 
@@ -124,7 +118,22 @@ for (const file of commandFiles) {
 | `/queue [page]` | Show the current queue |
 | `/panel` | Show the interactive control panel |
 | `/pl create/import/list/show/add/save/remove/play/download/rename/delete` | Playlist management |
+| `/pl share` | Share a playlist with a user (view / play / edit) |
+| `/pl unshare` | Revoke a user's access |
+| `/pl public` | Toggle public/private visibility |
 | `/adminpanel` | Get the secret web panel link (owner only) |
+
+## Playlist permissions
+
+| Level | Can view | Can play | Can edit |
+|-------|----------|----------|----------|
+| `view` | Yes | No | No |
+| `play` | Yes | Yes | No |
+| `edit` | Yes | Yes | Yes |
+| Owner | Yes | Yes | Yes + delete/share |
+
+**Public** playlists are visible and playable by everyone (`play` level).
+The admin web panel manages everything without restrictions.
 
 ## Architecture
 
@@ -139,13 +148,14 @@ discord-bot-music/
 │   ├── last.js                 # /last
 │   ├── queue.js                # /queue
 │   ├── panel.js                # /panel (embed + buttons)
-│   ├── pl.js                   # /pl (playlist management)
+│   ├── pl.js                   # /pl (playlist management + sharing)
 │   └── adminpanel.js           # /adminpanel (web panel link)
 ├── handlers/
 │   └── panel-interactions.js   # Button/modal/menu handler for the panel
 ├── lib/
-│   ├── music.js                # Download, cache, playback via Lavalink
-│   ├── playlists.js            # Playlist CRUD (SQLite)
+│   ├── player.js               # Audio manager (@discordjs/voice)
+│   ├── music.js                # Download, cache, playback
+│   ├── playlists.js            # Playlist CRUD + sharing (SQLite)
 │   ├── external.js             # Deezer & Spotify support
 │   ├── webpanel.js             # Web panel HTTP server
 │   ├── webplayer.js            # Web player controls
@@ -162,9 +172,7 @@ User → /play "query"
     ↓
 yt-dlp search + download → music/<key>.opus (local cache)
     ↓
-HTTP server (127.0.0.1:8765) serves the file
-    ↓
-Lavalink (via Kazagumo) plays from the HTTP URL
+@discordjs/voice reads the file directly (or ffmpeg for seeking)
     ↓
 Discord bot → Voice channel
 ```
@@ -174,7 +182,7 @@ Discord bot → Voice channel
 The web panel is a SPA accessible via a secret URL (no login required). Use `/adminpanel` to get the link.
 
 Features:
-- Full playlist management (create, import, rename, delete)
+- Full playlist management (create, import, rename, delete, visibility, sharing)
 - Playback controls (play/pause/skip/prev/seek/volume/loop/shuffle)
 - Queue with drag-and-drop reordering
 - Music search

@@ -47,7 +47,7 @@ module.exports = {
             music.cleanCache();
 
             const player = await music.getOrCreatePlayer(interaction.client, playerOptions);
-            await music.enqueueTrack(interaction.client, player, info, interaction.user);
+            music.enqueueTrack(interaction.client, player, info, interaction.user);
 
             const embed = new EmbedBuilder()
                 .setColor('#0099FF')

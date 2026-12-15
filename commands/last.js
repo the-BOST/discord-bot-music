@@ -13,43 +13,24 @@ module.exports = {
         await interaction.deferReply();
 
         try {
-            const kazagumo = interaction.client.kazagumo;
-            const player = kazagumo.players.get(interaction.guildId);
+            const player = interaction.client.player.players.get(interaction.guildId);
 
             if (!player) {
                 return interaction.editReply('❌ Aucune session musicale active.');
             }
 
-            const history = player.data.get('history') || [];
-            if (history.length === 0) {
+            const previous = player.queue.previous;
+            if (previous.length === 0) {
                 return interaction.editReply('❌ Aucune musique précédente dans l\'historique.');
             }
 
-            const lastTrack = history.pop();
-            player.data.set('history', history);
-
-            const result = await kazagumo.search(lastTrack.uri || lastTrack.title, {
-                requester: interaction.user,
-            });
-
-            if (!result.tracks.length) {
-                return interaction.editReply('❌ Impossible de retrouver la musique précédente.');
-            }
-
-            const track = result.tracks[0];
-            player.queue.unshift(track);
-
-            if (player.playing) {
-                player.skip();
-            } else {
-                player.play();
-            }
+            const lastTrack = previous.shift();
+            player.play(lastTrack);
 
             const embed = new EmbedBuilder()
                 .setColor('#3498DB')
                 .setTitle('⏮️ Musique précédente')
-                .setDescription(`**[${track.title}](${track.uri})** va être rejouée.`)
-                .setThumbnail(track.thumbnail || null)
+                .setDescription(`**${lastTrack.title}** va être rejouée.`)
                 .setFooter({ text: `Demandé par ${interaction.user.tag}`, iconURL: interaction.user.displayAvatarURL() });
 
             await interaction.editReply({ embeds: [embed] });
